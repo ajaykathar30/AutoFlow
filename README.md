@@ -1,6 +1,6 @@
 # 🤖 AutoFlow
 
-AutoFlow is an autonomous AI agentic pipeline designed to scrape, synthesize, and publish educational and career updates. Built with **LangGraph** and powered by **Google Gemini**, the system turns raw web data into stunning modern social media news cards and automatically posts them to Instagram.
+AutoFlow is a social media automation agent to publish trending educational and career updates. Built with **LangGraph** and powered by **Google Gemini**, the system turns raw web data into stunning modern social media news cards and automatically posts them to Instagram.
 
 ---
 
