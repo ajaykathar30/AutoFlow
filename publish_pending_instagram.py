@@ -2,71 +2,15 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 from typing import Any, Dict
 from uuid import uuid4
 
-import requests
 from dotenv import load_dotenv
 
 from mongo_store import MongoSettings, MongoStore
-
-
-def summarize_error(error: Exception) -> str:
-    compact = re.sub(r"\s+", " ", str(error)).strip()
-    return compact[:300]
-
-
-def parse_graph_response(response: requests.Response) -> Dict[str, Any]:
-    try:
-        payload = response.json()
-    except ValueError:
-        raise RuntimeError(f"Graph API HTTP {response.status_code}: {response.text[:300]}")
-
-    if response.status_code >= 400 or "error" in payload:
-        err = payload.get("error", {})
-        raise RuntimeError(
-            "Graph API error "
-            f"type={err.get('type')} "
-            f"code={err.get('code')} "
-            f"subcode={err.get('error_subcode')} "
-            f"message={err.get('message')} "
-            f"trace={err.get('fbtrace_id')}"
-        )
-    return payload
-
-
-def graph_post(api_version: str, path: str, access_token: str, data: Dict[str, Any]) -> Dict[str, Any]:
-    url = f"https://graph.facebook.com/{api_version}/{path.lstrip('/')}"
-    payload = {**data, "access_token": access_token}
-    response = requests.post(url, data=payload, timeout=60)
-    return parse_graph_response(response)
-
-
-def graph_get(api_version: str, path: str, access_token: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    url = f"https://graph.facebook.com/{api_version}/{path.lstrip('/')}"
-    query = {**params, "access_token": access_token}
-    response = requests.get(url, params=query, timeout=60)
-    return parse_graph_response(response)
-
-
-def default_caption(category: str, title: str) -> str:
-    category_text = (category or "IMPORTANT NOTICE").strip()
-    lines = [
-        f"{category_text}: {title}",
-        "",
-        "Follow for daily education and job updates.",
-        "#EducationUpdate #StudentAlert #AutoFlow",
-    ]
-    return "\n".join(lines).strip()[:2200]
-
-
-def require_env(name: str) -> str:
-    value = os.getenv(name, "").strip()
-    if not value:
-        raise RuntimeError(f"Missing required env var: {name}")
-    return value
-
+from utils import summarize_error
+from Agents.nodes.base import MONGO_URI, MONGO_DB_NAME, INSTAGRAM_IG_USER_ID
+from Agents.nodes.instagram import graph_post, graph_get, build_instagram_caption
 
 def main() -> None:
     load_dotenv()
@@ -88,15 +32,13 @@ def main() -> None:
     if args.limit <= 0:
         raise RuntimeError("--limit must be >= 1")
 
-    mongo_uri = require_env("MONGODB_URI")
-    mongo_db_name = require_env("MONGODB_DB_NAME")
-    access_token = require_env("INSTAGRAM_ACCESS_TOKEN")
-    ig_user_id = require_env("INSTAGRAM_IG_USER_ID")
-    graph_api_version = os.getenv("INSTAGRAM_GRAPH_API_VERSION", "v25.0").strip() or "v25.0"
+    # Verify Instagram/FB user ID is configured
+    if not INSTAGRAM_IG_USER_ID:
+        raise RuntimeError("Missing required environment variable: INSTAGRAM_IG_USER_ID")
 
     run_id = os.getenv("PIPELINE_RUN_ID", uuid4().hex)
 
-    store = MongoStore(MongoSettings(uri=mongo_uri, db_name=mongo_db_name))
+    store = MongoStore(MongoSettings(uri=MONGO_URI, db_name=MONGO_DB_NAME))
     try:
         assets_col = store.db["assets"]
         query: Dict[str, Any] = {
@@ -123,7 +65,7 @@ def main() -> None:
         failed = 0
 
         for doc in candidates:
-            category = str(doc.get("category", "")).strip()
+            category = str(doc.get("category", "")).strip() or "IMPORTANT NOTICE"
             canonical_title = str(doc.get("canonical_title", "")).strip()
             cloudinary_url = str(doc.get("cloudinary_url", "")).strip()
             if not canonical_title or not cloudinary_url:
@@ -131,14 +73,19 @@ def main() -> None:
 
             caption = str(doc.get("instagram_caption") or "").strip()
             if not caption:
-                caption = default_caption(category, canonical_title)
+                raw_sources = doc.get("source_links", [])
+                source_links = [str(link).strip() for link in raw_sources if str(link).strip()] if isinstance(raw_sources, list) else ([str(raw_sources).strip()] if raw_sources else [])
+                caption = build_instagram_caption(
+                    category=category,
+                    title=canonical_title,
+                    merged_content="",
+                    source_links=source_links,
+                )
 
             print(f"\nPosting: [{category}] {canonical_title}")
             try:
                 create_resp = graph_post(
-                    graph_api_version,
-                    f"{ig_user_id}/media",
-                    access_token,
+                    f"{INSTAGRAM_IG_USER_ID}/media",
                     {"image_url": cloudinary_url, "caption": caption},
                 )
                 creation_id = create_resp.get("id")
@@ -146,9 +93,7 @@ def main() -> None:
                     raise RuntimeError("Missing creation id from /media response")
 
                 publish_resp = graph_post(
-                    graph_api_version,
-                    f"{ig_user_id}/media_publish",
-                    access_token,
+                    f"{INSTAGRAM_IG_USER_ID}/media_publish",
                     {"creation_id": creation_id},
                 )
                 media_id = publish_resp.get("id")
@@ -158,9 +103,7 @@ def main() -> None:
                 permalink = None
                 try:
                     details = graph_get(
-                        graph_api_version,
                         str(media_id),
-                        access_token,
                         {"fields": "id,permalink"},
                     )
                     permalink = details.get("permalink")

@@ -18,3 +18,7 @@ __pycache__/
 .vscode/
 
 *.log
+
+test_mongo.py
+technical_overview.txt
+explanation.md
